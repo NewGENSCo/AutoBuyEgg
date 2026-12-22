@@ -1,0 +1,317 @@
+-- Auto-Buy Egg (Hold E) + Built-in Anti-AFK
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local VirtualUser = game:GetService("VirtualUser")
+local CoreGui = game:GetService("CoreGui")
+
+local VirtualInputManager
+pcall(function()
+	VirtualInputManager = game:GetService("VirtualInputManager")
+end)
+
+local player = Players.LocalPlayer
+
+-- Clean up old UI if re-executed
+local oldGui = CoreGui:FindFirstChild("AutoBuyEggUI_v2")
+if oldGui then oldGui:Destroy() end
+local oldPlayerGui = player:FindFirstChild("PlayerGui") and player.PlayerGui:FindFirstChild("AutoBuyEggUI_v2")
+if oldPlayerGui then oldPlayerGui:Destroy() end
+
+-- Built-in Anti-AFK
+local antiAfkConn = player.Idled:Connect(function()
+	VirtualUser:CaptureController()
+	VirtualUser:ClickButton2(Vector2.new())
+end)
+
+-- UI Setup
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "AutoBuyEggUI_v2"
+screenGui.ResetOnSpawn = false
+pcall(function()
+	screenGui.Parent = CoreGui
+end)
+if not screenGui.Parent then
+	screenGui.Parent = player:WaitForChild("PlayerGui")
+end
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(250, 178)
+frame.Position = UDim2.new(0.5, -125, 0.2, 0)
+frame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
+frame.BorderSizePixel = 0
+frame.Parent = screenGui
+
+local frameCorner = Instance.new("UICorner")
+frameCorner.CornerRadius = UDim.new(0, 10)
+frameCorner.Parent = frame
+
+local frameStroke = Instance.new("UIStroke")
+frameStroke.Color = Color3.fromRGB(58, 65, 78)
+frameStroke.Thickness = 1.2
+frameStroke.Parent = frame
+
+-- Top bar (for dragging)
+local topBar = Instance.new("Frame")
+topBar.Size = UDim2.new(1, 0, 0, 32)
+topBar.BackgroundColor3 = Color3.fromRGB(28, 31, 39)
+topBar.BorderSizePixel = 0
+topBar.Parent = frame
+
+local topCorner = Instance.new("UICorner")
+topCorner.CornerRadius = UDim.new(0, 10)
+topCorner.Parent = topBar
+
+local topFix = Instance.new("Frame")
+topFix.Size = UDim2.new(1, 0, 0, 10)
+topFix.Position = UDim2.new(0, 0, 1, -10)
+topFix.BackgroundColor3 = topBar.BackgroundColor3
+topFix.BorderSizePixel = 0
+topFix.Parent = topBar
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -40, 1, 0)
+title.Position = UDim2.fromOffset(10, 0)
+title.BackgroundTransparency = 1
+title.Text = "Auto-Buy Egg (AFK)"
+title.TextColor3 = Color3.fromRGB(240, 244, 248)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 13
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = topBar
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.fromOffset(24, 24)
+closeBtn.Position = UDim2.new(1, -28, 0.5, -12)
+closeBtn.BackgroundColor3 = Color3.fromRGB(190, 60, 60)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 12
+closeBtn.Parent = topBar
+
+local closeCorner = Instance.new("UICorner")
+closeCorner.CornerRadius = UDim.new(0, 6)
+closeCorner.Parent = closeBtn
+
+-- Modern Dragging Logic
+do
+	local dragging = false
+	local dragInput, dragStart, startPos
+
+	topBar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = frame.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	topBar.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			local delta = input.Position - dragStart
+			frame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
+-- Controls
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -20, 0, 18)
+statusLabel.Position = UDim2.fromOffset(10, 40)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "Status: Idle | Anti-AFK: Active"
+statusLabel.TextColor3 = Color3.fromRGB(165, 175, 190)
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.TextSize = 11
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.Parent = frame
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(1, -20, 0, 34)
+toggleBtn.Position = UDim2.fromOffset(10, 64)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 115, 220)
+toggleBtn.Text = "Auto-Buy: OFF"
+toggleBtn.TextColor3 = Color3.new(1, 1, 1)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 13
+toggleBtn.Parent = frame
+
+local toggleCorner = Instance.new("UICorner")
+toggleCorner.CornerRadius = UDim.new(0, 7)
+toggleCorner.Parent = toggleBtn
+
+local targetLabel = Instance.new("TextLabel")
+targetLabel.Size = UDim2.new(1, -20, 0, 14)
+targetLabel.Position = UDim2.fromOffset(10, 106)
+targetLabel.BackgroundTransparency = 1
+targetLabel.Text = "Target Egg Name:"
+targetLabel.TextColor3 = Color3.fromRGB(140, 150, 165)
+targetLabel.Font = Enum.Font.Gotham
+targetLabel.TextSize = 11
+targetLabel.TextXAlignment = Enum.TextXAlignment.Left
+targetLabel.Parent = frame
+
+local targetBox = Instance.new("TextBox")
+targetBox.Size = UDim2.new(1, -20, 0, 22)
+targetBox.Position = UDim2.fromOffset(10, 122)
+targetBox.BackgroundColor3 = Color3.fromRGB(32, 36, 44)
+targetBox.Text = "Overload Egg"
+targetBox.PlaceholderText = "Prompt text..."
+targetBox.TextColor3 = Color3.fromRGB(230, 235, 242)
+targetBox.Font = Enum.Font.Gotham
+targetBox.TextSize = 12
+targetBox.ClearTextOnFocus = false
+targetBox.Parent = frame
+
+local targetCorner = Instance.new("UICorner")
+targetCorner.CornerRadius = UDim.new(0, 6)
+targetCorner.Parent = targetBox
+
+local delayBox = Instance.new("TextBox")
+delayBox.Size = UDim2.new(1, -20, 0, 22)
+delayBox.Position = UDim2.fromOffset(10, 149)
+delayBox.BackgroundColor3 = Color3.fromRGB(32, 36, 44)
+delayBox.Text = "0.5"
+delayBox.PlaceholderText = "Cooldown in seconds (e.g. 0.5)"
+delayBox.TextColor3 = Color3.fromRGB(230, 235, 242)
+delayBox.Font = Enum.Font.Gotham
+delayBox.TextSize = 12
+delayBox.ClearTextOnFocus = false
+delayBox.Parent = frame
+
+local delayCorner = Instance.new("UICorner")
+delayCorner.CornerRadius = UDim.new(0, 6)
+delayCorner.Parent = delayBox
+
+-- State
+local running = true
+local enabled = false
+local busy = false
+
+closeBtn.MouseButton1Click:Connect(function()
+	running = false
+	enabled = false
+	if antiAfkConn then antiAfkConn:Disconnect() end
+	screenGui:Destroy()
+end)
+
+toggleBtn.MouseButton1Click:Connect(function()
+	enabled = not enabled
+	if enabled then
+		toggleBtn.Text = "Auto-Buy: ON"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(46, 160, 95)
+		statusLabel.Text = "Status: Searching..."
+	else
+		toggleBtn.Text = "Auto-Buy: OFF"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 115, 220)
+		statusLabel.Text = "Status: Idle | Anti-AFK: Active"
+	end
+end)
+
+local function getCharRoot()
+	local char = player.Character
+	return char and char:FindFirstChild("HumanoidRootPart") or nil
+end
+
+local function findPrompt()
+	local root = getCharRoot()
+	if not root then return nil end
+
+	local query = string.lower(targetBox.Text or "")
+	local closestPrompt, closestDist = nil, math.huge
+
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("ProximityPrompt") and obj.Enabled then
+			local action = string.lower(obj.ActionText)
+			local objectText = string.lower(obj.ObjectText)
+			if query == "" or string.find(action, query, 1, true) or string.find(objectText, query, 1, true) then
+				local parent = obj.Parent
+				local pos = (parent and parent:IsA("BasePart") and parent.Position)
+					or (parent and parent:IsA("Attachment") and parent.WorldPosition)
+					or (parent and parent:IsA("Model") and parent:GetPivot().Position)
+
+				if pos then
+					local dist = (root.Position - pos).Magnitude
+					if dist <= obj.MaxActivationDistance + 4 and dist < closestDist then
+						closestDist = dist
+						closestPrompt = obj
+					end
+				end
+			end
+		end
+	end
+
+	return closestPrompt
+end
+
+local function holdKeyE(duration)
+	if VirtualInputManager then
+		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+		task.wait(duration)
+		VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+	else
+		task.wait(duration)
+	end
+end
+
+-- Main Loop
+task.spawn(function()
+	while running do
+		task.wait(0.15)
+		if enabled and not busy then
+			local prompt = findPrompt()
+			if prompt then
+				busy = true
+				local holdTime = math.max(prompt.HoldDuration, 0.05)
+				statusLabel.Text = string.format("Holding E (%.2fs)...", holdTime)
+
+				pcall(function()
+					prompt:InputHoldBegin()
+				end)
+
+				local done = false
+				task.spawn(function()
+					holdKeyE(holdTime + 0.05)
+					done = true
+				end)
+
+				local t0 = os.clock()
+				while running and enabled and not done and (os.clock() - t0) < (holdTime + 1.0) do
+					RunService.Heartbeat:Wait()
+				end
+
+				pcall(function()
+					prompt:InputHoldEnd()
+				end)
+
+				if typeof(fireproximityprompt) == "function" then
+					pcall(fireproximityprompt, prompt)
+				end
+
+				local cooldown = tonumber(delayBox.Text) or 0.5
+				statusLabel.Text = string.format("Cooldown (%.1fs)...", cooldown)
+				task.wait(math.max(cooldown, 0.1))
+				busy = false
+			else
+				statusLabel.Text = "Status: Move closer to Egg"
+			end
+		end
+	end
+end)
