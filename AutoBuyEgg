@@ -1,4 +1,4 @@
--- Auto-Buy Egg (Hold E) + Built-in Anti-AFK
+-- Auto-Buy Egg v3 (Multi-Select + Custom Eggs + Built-in Anti-AFK)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
@@ -13,10 +13,12 @@ end)
 local player = Players.LocalPlayer
 
 -- Clean up old UI if re-executed
-local oldGui = CoreGui:FindFirstChild("AutoBuyEggUI_v2")
-if oldGui then oldGui:Destroy() end
-local oldPlayerGui = player:FindFirstChild("PlayerGui") and player.PlayerGui:FindFirstChild("AutoBuyEggUI_v2")
-if oldPlayerGui then oldPlayerGui:Destroy() end
+for _, name in ipairs({"AutoBuyEggUI_v2", "AutoBuyEggUI_v3"}) do
+	local oldGui = CoreGui:FindFirstChild(name)
+	if oldGui then oldGui:Destroy() end
+	local oldPlayerGui = player:FindFirstChild("PlayerGui") and player.PlayerGui:FindFirstChild(name)
+	if oldPlayerGui then oldPlayerGui:Destroy() end
+end
 
 -- Built-in Anti-AFK
 local antiAfkConn = player.Idled:Connect(function()
@@ -24,9 +26,25 @@ local antiAfkConn = player.Idled:Connect(function()
 	VirtualUser:ClickButton2(Vector2.new())
 end)
 
+-- Preset eggs from your list
+local presetEggs = {
+	"Basic Egg",
+	"Rare Egg",
+	"Epic Egg",
+	"Overload Egg",
+	"Legendary Egg",
+	"Astro Egg",
+	"Darkness Egg",
+	"Corrupted Egg",
+}
+
+local selectedEggs = {
+	["Overload Egg"] = true, -- Default selected
+}
+
 -- UI Setup
 local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "AutoBuyEggUI_v2"
+screenGui.Name = "AutoBuyEggUI_v3"
 screenGui.ResetOnSpawn = false
 pcall(function()
 	screenGui.Parent = CoreGui
@@ -36,8 +54,8 @@ if not screenGui.Parent then
 end
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(250, 178)
-frame.Position = UDim2.new(0.5, -125, 0.2, 0)
+frame.Size = UDim2.fromOffset(265, 360)
+frame.Position = UDim2.new(0.5, -132, 0.15, 0)
 frame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 frame.BorderSizePixel = 0
 frame.Parent = screenGui
@@ -51,7 +69,7 @@ frameStroke.Color = Color3.fromRGB(58, 65, 78)
 frameStroke.Thickness = 1.2
 frameStroke.Parent = frame
 
--- Top bar (for dragging)
+-- Top bar (dragging)
 local topBar = Instance.new("Frame")
 topBar.Size = UDim2.new(1, 0, 0, 32)
 topBar.BackgroundColor3 = Color3.fromRGB(28, 31, 39)
@@ -73,7 +91,7 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -40, 1, 0)
 title.Position = UDim2.fromOffset(10, 0)
 title.BackgroundTransparency = 1
-title.Text = "Auto-Buy Egg (AFK)"
+title.Text = "Auto-Buy Egg (Multi-Select)"
 title.TextColor3 = Color3.fromRGB(240, 244, 248)
 title.Font = Enum.Font.GothamBold
 title.TextSize = 13
@@ -131,10 +149,10 @@ do
 	end)
 end
 
--- Controls
+-- Status & Main Toggle
 local statusLabel = Instance.new("TextLabel")
 statusLabel.Size = UDim2.new(1, -20, 0, 18)
-statusLabel.Position = UDim2.fromOffset(10, 40)
+statusLabel.Position = UDim2.fromOffset(10, 38)
 statusLabel.BackgroundTransparency = 1
 statusLabel.Text = "Status: Idle | Anti-AFK: Active"
 statusLabel.TextColor3 = Color3.fromRGB(165, 175, 190)
@@ -145,7 +163,7 @@ statusLabel.Parent = frame
 
 local toggleBtn = Instance.new("TextButton")
 toggleBtn.Size = UDim2.new(1, -20, 0, 34)
-toggleBtn.Position = UDim2.fromOffset(10, 64)
+toggleBtn.Position = UDim2.fromOffset(10, 60)
 toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 115, 220)
 toggleBtn.Text = "Auto-Buy: OFF"
 toggleBtn.TextColor3 = Color3.new(1, 1, 1)
@@ -157,39 +175,155 @@ local toggleCorner = Instance.new("UICorner")
 toggleCorner.CornerRadius = UDim.new(0, 7)
 toggleCorner.Parent = toggleBtn
 
-local targetLabel = Instance.new("TextLabel")
-targetLabel.Size = UDim2.new(1, -20, 0, 14)
-targetLabel.Position = UDim2.fromOffset(10, 106)
-targetLabel.BackgroundTransparency = 1
-targetLabel.Text = "Target Egg Name:"
-targetLabel.TextColor3 = Color3.fromRGB(140, 150, 165)
-targetLabel.Font = Enum.Font.Gotham
-targetLabel.TextSize = 11
-targetLabel.TextXAlignment = Enum.TextXAlignment.Left
-targetLabel.Parent = frame
+-- Egg List Label
+local listLabel = Instance.new("TextLabel")
+listLabel.Size = UDim2.new(1, -20, 0, 16)
+listLabel.Position = UDim2.fromOffset(10, 102)
+listLabel.BackgroundTransparency = 1
+listLabel.Text = "Select Eggs (multiple allowed):"
+listLabel.TextColor3 = Color3.fromRGB(140, 150, 165)
+listLabel.Font = Enum.Font.Gotham
+listLabel.TextSize = 11
+listLabel.TextXAlignment = Enum.TextXAlignment.Left
+listLabel.Parent = frame
 
-local targetBox = Instance.new("TextBox")
-targetBox.Size = UDim2.new(1, -20, 0, 22)
-targetBox.Position = UDim2.fromOffset(10, 122)
-targetBox.BackgroundColor3 = Color3.fromRGB(32, 36, 44)
-targetBox.Text = "Overload Egg"
-targetBox.PlaceholderText = "Prompt text..."
-targetBox.TextColor3 = Color3.fromRGB(230, 235, 242)
-targetBox.Font = Enum.Font.Gotham
-targetBox.TextSize = 12
-targetBox.ClearTextOnFocus = false
-targetBox.Parent = frame
+-- Scrolling Egg Checklist
+local scroll = Instance.new("ScrollingFrame")
+scroll.Size = UDim2.new(1, -20, 0, 148)
+scroll.Position = UDim2.fromOffset(10, 120)
+scroll.BackgroundColor3 = Color3.fromRGB(26, 29, 36)
+scroll.BorderSizePixel = 0
+scroll.ScrollBarThickness = 5
+scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+scroll.Parent = frame
 
-local targetCorner = Instance.new("UICorner")
-targetCorner.CornerRadius = UDim.new(0, 6)
-targetCorner.Parent = targetBox
+local scrollCorner = Instance.new("UICorner")
+scrollCorner.CornerRadius = UDim.new(0, 7)
+scrollCorner.Parent = scroll
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.Padding = UDim.new(0, 4)
+listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+listLayout.Parent = scroll
+
+local listPadding = Instance.new("UIPadding")
+listPadding.PaddingTop = UDim.new(0, 5)
+listPadding.PaddingBottom = UDim.new(0, 5)
+listPadding.PaddingLeft = UDim.new(0, 5)
+listPadding.PaddingRight = UDim.new(0, 5)
+listPadding.Parent = scroll
+
+local eggButtons = {}
+
+local function refreshEggBtn(name)
+	local btn = eggButtons[name]
+	if not btn then return end
+	if selectedEggs[name] then
+		btn.BackgroundColor3 = Color3.fromRGB(46, 160, 95)
+		btn.Text = "[ON]  " .. name
+	else
+		btn.BackgroundColor3 = Color3.fromRGB(40, 45, 55)
+		btn.Text = "[OFF] " .. name
+	end
+end
+
+local function addEggOption(name, startSelected)
+	name = string.gsub(name, "^%s*(.-)%s*$", "%1")
+	if name == "" or eggButtons[name] then return end
+
+	if startSelected ~= nil then
+		selectedEggs[name] = startSelected
+	elseif selectedEggs[name] == nil then
+		selectedEggs[name] = false
+	end
+
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -4, 0, 24)
+	btn.TextColor3 = Color3.fromRGB(240, 244, 248)
+	btn.Font = Enum.Font.GothamMedium
+	btn.TextSize = 12
+	btn.TextXAlignment = Enum.TextXAlignment.Left
+	btn.Parent = scroll
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 5)
+	c.Parent = btn
+
+	local p = Instance.new("UIPadding")
+	p.PaddingLeft = UDim.new(0, 8)
+	p.Parent = btn
+
+	eggButtons[name] = btn
+	refreshEggBtn(name)
+
+	btn.MouseButton1Click:Connect(function()
+		selectedEggs[name] = not selectedEggs[name]
+		refreshEggBtn(name)
+	end)
+end
+
+for _, eggName in ipairs(presetEggs) do
+	addEggOption(eggName)
+end
+
+-- Custom Egg Input + Add Button
+local customBox = Instance.new("TextBox")
+customBox.Size = UDim2.new(1, -78, 0, 26)
+customBox.Position = UDim2.fromOffset(10, 276)
+customBox.BackgroundColor3 = Color3.fromRGB(32, 36, 44)
+customBox.Text = ""
+customBox.PlaceholderText = "Add custom egg name..."
+customBox.TextColor3 = Color3.fromRGB(230, 235, 242)
+customBox.Font = Enum.Font.Gotham
+customBox.TextSize = 12
+customBox.ClearTextOnFocus = false
+customBox.Parent = frame
+
+local customCorner = Instance.new("UICorner")
+customCorner.CornerRadius = UDim.new(0, 6)
+customCorner.Parent = customBox
+
+local addBtn = Instance.new("TextButton")
+addBtn.Size = UDim2.fromOffset(52, 26)
+addBtn.Position = UDim2.new(1, -62, 0, 276)
+addBtn.BackgroundColor3 = Color3.fromRGB(65, 130, 230)
+addBtn.Text = "+ Add"
+addBtn.TextColor3 = Color3.new(1, 1, 1)
+addBtn.Font = Enum.Font.GothamBold
+addBtn.TextSize = 12
+addBtn.Parent = frame
+
+local addCorner = Instance.new("UICorner")
+addCorner.CornerRadius = UDim.new(0, 6)
+addCorner.Parent = addBtn
+
+addBtn.MouseButton1Click:Connect(function()
+	local txt = customBox.Text
+	if txt and string.gsub(txt, "%s+", "") ~= "" then
+		addEggOption(txt, true) -- Auto-select newly added custom egg
+		customBox.Text = ""
+	end
+end)
+
+-- Cooldown Row
+local cooldownLabel = Instance.new("TextLabel")
+cooldownLabel.Size = UDim2.fromOffset(115, 22)
+cooldownLabel.Position = UDim2.fromOffset(10, 312)
+cooldownLabel.BackgroundTransparency = 1
+cooldownLabel.Text = "Cooldown (sec):"
+cooldownLabel.TextColor3 = Color3.fromRGB(165, 175, 190)
+cooldownLabel.Font = Enum.Font.Gotham
+cooldownLabel.TextSize = 12
+cooldownLabel.TextXAlignment = Enum.TextXAlignment.Left
+cooldownLabel.Parent = frame
 
 local delayBox = Instance.new("TextBox")
-delayBox.Size = UDim2.new(1, -20, 0, 22)
-delayBox.Position = UDim2.fromOffset(10, 149)
+delayBox.Size = UDim2.new(1, -135, 0, 24)
+delayBox.Position = UDim2.fromOffset(125, 311)
 delayBox.BackgroundColor3 = Color3.fromRGB(32, 36, 44)
 delayBox.Text = "0.5"
-delayBox.PlaceholderText = "Cooldown in seconds (e.g. 0.5)"
+delayBox.PlaceholderText = "0.5"
 delayBox.TextColor3 = Color3.fromRGB(230, 235, 242)
 delayBox.Font = Enum.Font.Gotham
 delayBox.TextSize = 12
@@ -199,6 +333,18 @@ delayBox.Parent = frame
 local delayCorner = Instance.new("UICorner")
 delayCorner.CornerRadius = UDim.new(0, 6)
 delayCorner.Parent = delayBox
+
+-- Quick Hint
+local hintLabel = Instance.new("TextLabel")
+hintLabel.Size = UDim2.new(1, -20, 0, 14)
+hintLabel.Position = UDim2.fromOffset(10, 340)
+hintLabel.BackgroundTransparency = 1
+hintLabel.Text = "Tip: Stand near selected egg(s) to buy"
+hintLabel.TextColor3 = Color3.fromRGB(115, 125, 140)
+hintLabel.Font = Enum.Font.Gotham
+hintLabel.TextSize = 10
+hintLabel.TextXAlignment = Enum.TextXAlignment.Center
+hintLabel.Parent = frame
 
 -- State
 local running = true
@@ -230,18 +376,31 @@ local function getCharRoot()
 	return char and char:FindFirstChild("HumanoidRootPart") or nil
 end
 
+local function matchesAnySelectedEgg(prompt)
+	local action = string.lower(prompt.ActionText)
+	local objectText = string.lower(prompt.ObjectText)
+
+	for eggName, isSelected in pairs(selectedEggs) do
+		if isSelected then
+			local q = string.lower(eggName)
+			if q ~= "" and (string.find(action, q, 1, true) or string.find(objectText, q, 1, true)) then
+				return eggName
+			end
+		end
+	end
+	return nil
+end
+
 local function findPrompt()
 	local root = getCharRoot()
-	if not root then return nil end
+	if not root then return nil, nil end
 
-	local query = string.lower(targetBox.Text or "")
-	local closestPrompt, closestDist = nil, math.huge
+	local closestPrompt, closestDist, matchedName = nil, math.huge, nil
 
 	for _, obj in ipairs(workspace:GetDescendants()) do
 		if obj:IsA("ProximityPrompt") and obj.Enabled then
-			local action = string.lower(obj.ActionText)
-			local objectText = string.lower(obj.ObjectText)
-			if query == "" or string.find(action, query, 1, true) or string.find(objectText, query, 1, true) then
+			local eggName = matchesAnySelectedEgg(obj)
+			if eggName then
 				local parent = obj.Parent
 				local pos = (parent and parent:IsA("BasePart") and parent.Position)
 					or (parent and parent:IsA("Attachment") and parent.WorldPosition)
@@ -252,13 +411,14 @@ local function findPrompt()
 					if dist <= obj.MaxActivationDistance + 4 and dist < closestDist then
 						closestDist = dist
 						closestPrompt = obj
+						matchedName = eggName
 					end
 				end
 			end
 		end
 	end
 
-	return closestPrompt
+	return closestPrompt, matchedName
 end
 
 local function holdKeyE(duration)
@@ -276,11 +436,11 @@ task.spawn(function()
 	while running do
 		task.wait(0.15)
 		if enabled and not busy then
-			local prompt = findPrompt()
+			local prompt, eggName = findPrompt()
 			if prompt then
 				busy = true
 				local holdTime = math.max(prompt.HoldDuration, 0.05)
-				statusLabel.Text = string.format("Holding E (%.2fs)...", holdTime)
+				statusLabel.Text = string.format("Holding E: %s (%.2fs)", eggName or "Egg", holdTime)
 
 				pcall(function()
 					prompt:InputHoldBegin()
@@ -310,7 +470,7 @@ task.spawn(function()
 				task.wait(math.max(cooldown, 0.1))
 				busy = false
 			else
-				statusLabel.Text = "Status: Move closer to Egg"
+				statusLabel.Text = "Status: Move closer to selected egg"
 			end
 		end
 	end
