@@ -1,0 +1,633 @@
+-- Toilet & Egg Hub (Auto Pick Up Toilet + Auto-Buy Egg + TP Tool + Anti-AFK)
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local VirtualUser = game:GetService("VirtualUser")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+local player = Players.LocalPlayer
+
+-- Close the hub and the two older separate scripts, so nothing runs twice
+local env = (typeof(getgenv) == "function" and getgenv()) or _G
+for _, key in ipairs({ "ToiletEggHubStop", "AutoBuyEggStop", "AutoToiletStop" }) do
+	if env[key] then pcall(env[key]) end
+end
+for _, name in ipairs({ "ToiletEggHub", "AutoToiletUI", "AutoBuyEggUI_v2",
+	"AutoBuyEggUI_v3", "AutoBuyEggUI_v4", "AutoBuyEggUI_v5" }) do
+	pcall(function()
+		local old = CoreGui:FindFirstChild(name)
+		if old then old:Destroy() end
+	end)
+	local pg = player:FindFirstChild("PlayerGui")
+	local old = pg and pg:FindFirstChild(name)
+	if old then old:Destroy() end
+end
+
+local TOILETS = {
+	"Small Toilet", "Police Toilet", "Parasite Toilet", "Cat Toilet",
+	"DJ Toilet", "Boss Toilet", "Boss Toilet 4.0", "Scientist Toilet",
+	"Camo Toilet", "Forklift Toilet", "Vacuum Toilet", "Mutant Pumpkin Toilet",
+}
+local EGGS = {
+	"Basic Egg", "Rare Egg", "Epic Egg", "Overload Egg",
+	"Legendary Egg", "Astro Egg", "Darkness Egg", "Corrupted Egg",
+}
+-- Prompts with these words are never pressed
+local TOILET_BLOCKED = { "sell", "buy", "purchase", "upgrade", "trade", "gift", "delete" }
+local EGG_BLOCKED = { "sell", "trade", "gift", "delete" }
+
+local running, teleport = true, false
+local toiletOn, eggOn = false, false
+local toiletPicked, eggPicked = {}, {}
+local cooldown = 0.5
+local connections = {}
+
+local function connect(signal, fn)
+	table.insert(connections, signal:Connect(fn))
+end
+
+---------------------------------------------------------------- Settings
+local SAVE_FILE = "ToiletEggHub.json"
+
+local function clampCooldown(value)
+	local n = tonumber(value)
+	if not n or n ~= n then return 0.5 end
+	return math.clamp(n, 0.1, 60)
+end
+
+pcall(function()
+	if not (isfile and readfile) then return end
+	if isfile(SAVE_FILE) then
+		local data = HttpService:JSONDecode(readfile(SAVE_FILE))
+		for _, name in ipairs(data.toilets or {}) do toiletPicked[name] = true end
+		for _, key in ipairs(data.eggs or {}) do eggPicked[key] = true end
+		cooldown = clampCooldown(data.cooldown)
+	elseif isfile("AutoBuyEgg_v4.json") then -- keep your old egg settings
+		local data = HttpService:JSONDecode(readfile("AutoBuyEgg_v4.json"))
+		for _, key in ipairs(data.selected or {}) do eggPicked[key] = true end
+		cooldown = clampCooldown(data.cooldown)
+	end
+end)
+
+local function save()
+	if not writefile then return end
+	local toilets, eggs = {}, {}
+	for name, on in pairs(toiletPicked) do
+		if on then table.insert(toilets, name) end
+	end
+	for key, on in pairs(eggPicked) do
+		if on then table.insert(eggs, key) end
+	end
+	pcall(function()
+		writefile(SAVE_FILE, HttpService:JSONEncode({
+			toilets = toilets, eggs = eggs, cooldown = cooldown,
+		}))
+	end)
+end
+
+---------------------------------------------------------------- Prompts
+local prompts = {} -- prompt -> cached info
+
+local function track(obj)
+	if obj:IsA("ProximityPrompt") then prompts[obj] = {} end
+end
+connect(workspace.DescendantAdded, track)
+connect(workspace.DescendantRemoving, function(obj) prompts[obj] = nil end)
+for _, obj in ipairs(workspace:GetDescendants()) do track(obj) end
+
+local function getRoot()
+	local char = player.Character
+	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function positionOf(prompt)
+	local p = prompt.Parent
+	if not p then return nil end
+	if p:IsA("BasePart") then return p.Position end
+	if p:IsA("Attachment") then return p.WorldPosition end
+	if p:IsA("Model") then return p:GetPivot().Position end
+	return nil
+end
+
+local function isBlocked(prompt, words)
+	local action = string.lower(prompt.ActionText)
+	for _, word in ipairs(words) do
+		if string.find(action, word, 1, true) then return true end
+	end
+	return false
+end
+
+-- Ignores spaces and symbols; the longest matching name wins
+local function clean(text)
+	return (string.gsub(string.lower(text), "[^%w]", ""))
+end
+
+local function bestMatch(text, list)
+	text = clean(text)
+	local best, bestLength = nil, 0
+	for _, name in ipairs(list) do
+		local key = clean(name)
+		if #key > bestLength and string.find(text, key, 1, true) then
+			best, bestLength = name, #key
+		end
+	end
+	return best
+end
+
+-- Look at the prompt text, then model names, then (optionally) name tags
+local function identify(prompt, list, readTags)
+	local found = bestMatch(prompt.ObjectText, list) or bestMatch(prompt.ActionText, list)
+	local node, model = prompt.Parent, nil
+	while not found and node and node ~= workspace do
+		found = bestMatch(node.Name, list)
+		if not model and node:IsA("Model") then model = node end
+		node = node.Parent
+	end
+	if not found and readTags and model then
+		for _, obj in ipairs(model:GetDescendants()) do
+			if obj:IsA("TextLabel") then
+				found = bestMatch(obj.Text, list)
+				if found then break end
+			end
+		end
+	end
+	return found
+end
+
+local function fire(prompt, instant)
+	local hold = prompt.HoldDuration
+	if instant then prompt.HoldDuration = 0 end
+	local ok, err = pcall(function()
+		if typeof(fireproximityprompt) == "function" then
+			fireproximityprompt(prompt)
+		else
+			prompt:InputHoldBegin()
+			task.wait(instant and 0 or hold + 0.1)
+			prompt:InputHoldEnd()
+		end
+	end)
+	if instant then
+		task.wait()
+		prompt.HoldDuration = hold
+	end
+	if not ok then warn("[Hub] " .. tostring(err)) end
+	return ok
+end
+
+local function anySelected(picked)
+	for _, on in pairs(picked) do
+		if on then return true end
+	end
+	return false
+end
+
+---------------------------------------------------------------- UI base
+local BG = Color3.fromRGB(17, 18, 26)
+local CARD = Color3.fromRGB(29, 31, 43)
+local LINE = Color3.fromRGB(48, 52, 70)
+local TEXT = Color3.fromRGB(240, 244, 248)
+local MUTED = Color3.fromRGB(150, 158, 180)
+local ACCENT = Color3.fromRGB(110, 92, 246)
+local GREEN = Color3.fromRGB(34, 180, 115)
+local RED = Color3.fromRGB(220, 75, 90)
+
+local function make(class, props, parent)
+	local obj = Instance.new(class)
+	for k, v in pairs(props) do obj[k] = v end
+	obj.Parent = parent
+	return obj
+end
+
+local function round(obj, r)
+	make("UICorner", { CornerRadius = UDim.new(0, r or 8) }, obj)
+	return obj
+end
+
+local function button(parent, text, x, y, w, h, color)
+	return round(make("TextButton", {
+		Text = text, Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h),
+		BackgroundColor3 = color, BorderSizePixel = 0, TextColor3 = TEXT,
+		Font = Enum.Font.GothamBold, TextSize = 12,
+	}, parent))
+end
+
+local function label(parent, text, x, y, w, h, size)
+	return make("TextLabel", {
+		Text = text, Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h),
+		BackgroundTransparency = 1, TextColor3 = MUTED, TextSize = size or 12,
+		Font = Enum.Font.GothamMedium, TextTruncate = Enum.TextTruncate.AtEnd,
+	}, parent)
+end
+
+local function statusBar(parent, text)
+	local bar = label(parent, text, 0, 0, 266, 26, 11)
+	bar.BackgroundTransparency = 0
+	bar.BackgroundColor3 = CARD
+	bar.BorderSizePixel = 0
+	return round(bar)
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "ToiletEggHub"
+gui.ResetOnSpawn = false
+pcall(function() gui.Parent = CoreGui end)
+if not gui.Parent then gui.Parent = player:WaitForChild("PlayerGui") end
+
+local WIDTH, HEIGHT = 290, 432
+local frame = round(make("Frame", {
+	Size = UDim2.fromOffset(WIDTH, HEIGHT), Position = UDim2.new(0, 20, 0.1, 0),
+	BackgroundColor3 = BG, BorderSizePixel = 0, ClipsDescendants = true,
+}, gui), 14)
+
+local camera = workspace.CurrentCamera
+if camera and camera.ViewportSize.Y < 520 then
+	make("UIScale", { Scale = math.max(camera.ViewportSize.Y / 520, 0.65) }, frame)
+end
+
+local title = label(frame, "   Toilet & Egg Hub", 0, 0, WIDTH, 36, 15)
+title.Active = true
+title.Font = Enum.Font.GothamBold
+title.TextColor3 = TEXT
+title.TextXAlignment = Enum.TextXAlignment.Left
+local minBtn = button(frame, "-", WIDTH - 66, 6, 26, 24, CARD)
+local closeBtn = button(frame, "X", WIDTH - 36, 6, 26, 24, RED)
+
+local pages, tabs = {}, {}
+local function showTab(name)
+	for key, page in pairs(pages) do
+		page.Visible = key == name
+		tabs[key].BackgroundColor3 = key == name and ACCENT or CARD
+	end
+end
+
+for i, name in ipairs({ "Toilets", "Eggs", "Tools" }) do
+	tabs[name] = button(frame, name, 12 + (i - 1) * 90, 40, 86, 28, CARD)
+	pages[name] = make("Frame", {
+		Position = UDim2.fromOffset(12, 76), Size = UDim2.fromOffset(266, 332),
+		BackgroundTransparency = 1,
+	}, frame)
+	tabs[name].MouseButton1Click:Connect(function() showTab(name) end)
+end
+showTab("Toilets")
+
+local hint = label(frame, "RightShift hides the window", 0, 412, WIDTH, 14, 10)
+
+local function setRunning(btn, tabName, on, status)
+	btn.Text = on and "RUNNING  (tap to stop)" or "START"
+	btn.BackgroundColor3 = on and GREEN or ACCENT
+	tabs[tabName].Text = on and (tabName .. " (ON)") or tabName
+	status.Text = on and "Searching..." or "Stopped"
+end
+
+---------------------------------------------------------------- Toilets tab
+local toiletPage = pages.Toilets
+local toiletStatus = statusBar(toiletPage, "Select a toilet, then START")
+local toiletStart = button(toiletPage, "START", 0, 32, 266, 36, ACCENT)
+
+local toiletButtons = {}
+local function refreshToilets()
+	for name, btn in pairs(toiletButtons) do
+		btn.BackgroundColor3 = toiletPicked[name] and GREEN or CARD
+	end
+end
+
+for i, name in ipairs(TOILETS) do
+	local col, row = (i - 1) % 2, math.floor((i - 1) / 2)
+	local btn = button(toiletPage, name, col * 136, 76 + row * 37, 130, 32, CARD)
+	btn.TextSize = 11
+	btn.TextWrapped = true
+	toiletButtons[name] = btn
+	btn.MouseButton1Click:Connect(function()
+		toiletPicked[name] = not toiletPicked[name]
+		refreshToilets()
+		save()
+	end)
+end
+refreshToilets()
+
+local allBtn = button(toiletPage, "All / None", 0, 300, 130, 30, CARD)
+local tpToggle = button(toiletPage, "Teleport: OFF", 136, 300, 130, 30, CARD)
+
+allBtn.MouseButton1Click:Connect(function()
+	local all = true
+	for _, name in ipairs(TOILETS) do all = all and toiletPicked[name] == true end
+	for _, name in ipairs(TOILETS) do toiletPicked[name] = not all end
+	refreshToilets()
+	save()
+end)
+
+tpToggle.MouseButton1Click:Connect(function()
+	teleport = not teleport
+	tpToggle.Text = teleport and "Teleport: ON" or "Teleport: OFF"
+	tpToggle.BackgroundColor3 = teleport and GREEN or CARD
+end)
+
+toiletStart.MouseButton1Click:Connect(function()
+	toiletOn = not toiletOn
+	setRunning(toiletStart, "Toilets", toiletOn, toiletStatus)
+end)
+
+---------------------------------------------------------------- Eggs tab
+local eggPage = pages.Eggs
+local eggStatus = statusBar(eggPage, "Select an egg, then START")
+local eggStart = button(eggPage, "START", 0, 32, 266, 36, ACCENT)
+
+local eggColors = {
+	Color3.fromRGB(200, 205, 215), Color3.fromRGB(70, 160, 255),
+	Color3.fromRGB(180, 100, 255), Color3.fromRGB(255, 120, 60),
+	Color3.fromRGB(255, 200, 50), Color3.fromRGB(70, 220, 220),
+	Color3.fromRGB(130, 110, 180), Color3.fromRGB(235, 70, 130),
+}
+
+for i, name in ipairs(EGGS) do
+	local key = string.lower(name)
+	local color = eggColors[i]
+	local col, row = (i - 1) % 2, math.floor((i - 1) / 2)
+	local btn = button(eggPage, "", col * 136, 76 + row * 44, 130, 38, CARD)
+	btn.AutoButtonColor = false
+	local border = make("UIStroke", {
+		Color = LINE, ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	}, btn)
+	round(make("Frame", {
+		Position = UDim2.fromOffset(10, 11), Size = UDim2.fromOffset(12, 16),
+		BackgroundColor3 = color, BorderSizePixel = 0,
+	}, btn), 6)
+	local text = label(btn, (string.gsub(name, " Egg$", "")), 30, 0, 96, 38)
+	text.TextXAlignment = Enum.TextXAlignment.Left
+
+	local function refresh()
+		local on = eggPicked[key]
+		btn.BackgroundColor3 = on and CARD:Lerp(color, 0.22) or CARD
+		border.Color = on and color or LINE
+		border.Thickness = on and 2 or 1
+		text.TextColor3 = on and TEXT or MUTED
+	end
+	refresh()
+
+	btn.MouseButton1Click:Connect(function()
+		eggPicked[key] = not eggPicked[key]
+		refresh()
+		save()
+	end)
+end
+
+label(eggPage, "Cooldown", 0, 260, 90, 30).TextXAlignment = Enum.TextXAlignment.Left
+local lessBtn = button(eggPage, "-", 152, 260, 30, 30, CARD)
+local delayLabel = label(eggPage, "", 186, 260, 46, 30)
+local moreBtn = button(eggPage, "+", 236, 260, 30, 30, CARD)
+
+local function setCooldown(value)
+	cooldown = clampCooldown(math.floor(value * 10 + 0.5) / 10)
+	delayLabel.Text = string.format("%.1fs", cooldown)
+end
+setCooldown(cooldown)
+
+lessBtn.MouseButton1Click:Connect(function()
+	setCooldown(cooldown - 0.1)
+	save()
+end)
+moreBtn.MouseButton1Click:Connect(function()
+	setCooldown(cooldown + 0.1)
+	save()
+end)
+
+eggStart.MouseButton1Click:Connect(function()
+	eggOn = not eggOn
+	setRunning(eggStart, "Eggs", eggOn, eggStatus)
+end)
+
+---------------------------------------------------------------- Tools tab
+local toolPage = pages.Tools
+local toolStatus = statusBar(toolPage, "Anti-AFK: Active")
+local getTpBtn = button(toolPage, "Get TP Tool", 0, 32, 266, 36, ACCENT)
+local scanBtn = button(toolPage, "Copy Nearby Info", 0, 76, 266, 32, CARD)
+
+local mouse = player:GetMouse()
+local tpTool
+local wantsTool = false
+
+local function giveTpTool()
+	local backpack = player:WaitForChild("Backpack", 10)
+	if not backpack or not running then return end
+	if tpTool then tpTool:Destroy() end
+
+	tpTool = Instance.new("Tool")
+	tpTool.Name = "TP Tool"
+	tpTool.RequiresHandle = false
+	tpTool.CanBeDropped = false
+	tpTool.Activated:Connect(function()
+		local root = getRoot()
+		if not root or not mouse.Target then return end
+		local target = mouse.Hit.Position + Vector3.new(0, 3, 0)
+		root.AssemblyLinearVelocity = Vector3.zero
+		player.Character:PivotTo(CFrame.new(target) * player.Character:GetPivot().Rotation)
+	end)
+	tpTool.Parent = backpack
+end
+
+getTpBtn.MouseButton1Click:Connect(function()
+	wantsTool = true
+	giveTpTool()
+	toolStatus.Text = "TP Tool added (check hotbar)"
+end)
+
+connect(player.CharacterAdded, function()
+	task.wait(0.5)
+	if wantsTool then giveTpTool() end
+end)
+
+scanBtn.MouseButton1Click:Connect(function()
+	local root = getRoot()
+	if not root then return end
+	local lines = {}
+	for prompt in pairs(prompts) do
+		local pos = positionOf(prompt)
+		if pos and (root.Position - pos).Magnitude <= 30 then
+			table.insert(lines, string.format("Action=%q Object=%q Path=%s",
+				prompt.ActionText, prompt.ObjectText, prompt:GetFullName()))
+		end
+	end
+	local report = #lines > 0 and table.concat(lines, "\n") or "No prompts within 30 studs"
+	print(report)
+	if typeof(setclipboard) == "function" then
+		setclipboard(report)
+		toolStatus.Text = "Copied " .. #lines .. " prompt(s)"
+	else
+		toolStatus.Text = "Printed to console (F9)"
+	end
+end)
+
+---------------------------------------------------------------- Window controls
+local minimized = false
+minBtn.MouseButton1Click:Connect(function()
+	minimized = not minimized
+	frame.Size = UDim2.fromOffset(WIDTH, minimized and 36 or HEIGHT)
+	hint.Visible = not minimized
+	minBtn.Text = minimized and "+" or "-"
+end)
+
+local dragInput, dragStart, startPos
+title.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+		dragInput, dragStart, startPos = input, input.Position, frame.Position
+	end
+end)
+connect(UserInputService.InputChanged, function(input)
+	if not dragInput then return end
+	local isMouse = dragInput.UserInputType == Enum.UserInputType.MouseButton1
+		and input.UserInputType == Enum.UserInputType.MouseMovement
+	if isMouse or input == dragInput then
+		local d = input.Position - dragStart
+		frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
+			startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	end
+end)
+connect(UserInputService.InputEnded, function(input)
+	if dragInput and (input == dragInput
+		or input.UserInputType == Enum.UserInputType.MouseButton1) then
+		dragInput = nil
+	end
+end)
+connect(UserInputService.InputBegan, function(input, processed)
+	if not processed and input.KeyCode == Enum.KeyCode.RightShift then
+		frame.Visible = not frame.Visible
+	end
+end)
+
+connect(player.Idled, function()
+	VirtualUser:CaptureController()
+	VirtualUser:ClickButton2(Vector2.new())
+end)
+
+local function stop()
+	running, toiletOn, eggOn = false, false, false
+	if tpTool then tpTool:Destroy() end
+	for _, c in ipairs(connections) do c:Disconnect() end
+	gui:Destroy()
+end
+env.ToiletEggHubStop = stop
+closeBtn.MouseButton1Click:Connect(stop)
+
+---------------------------------------------------------------- Toilet loop
+local function findToilet()
+	local root = getRoot()
+	if not root then return nil end
+
+	local best, bestName, bestDist = nil, nil, math.huge
+	local now = os.clock()
+	for prompt, info in pairs(prompts) do
+		if prompt.Enabled and now - (info.tried or 0) > (teleport and 2 or 0.6)
+			and not isBlocked(prompt, TOILET_BLOCKED) then
+			local pos = positionOf(prompt)
+			local dist = pos and (root.Position - pos).Magnitude
+			if dist and dist < bestDist and (teleport or dist <= prompt.MaxActivationDistance) then
+				if now - (info.checked or -10) > 1 then
+					info.toilet, info.checked = identify(prompt, TOILETS, true), now
+				end
+				if info.toilet and toiletPicked[info.toilet] then
+					best, bestName, bestDist = prompt, info.toilet, dist
+				end
+			end
+		end
+	end
+	return best, bestName
+end
+
+local function pickUp(prompt)
+	local root = getRoot()
+	local pos = positionOf(prompt)
+	if not root or not pos then return end
+
+	local char, home = player.Character, nil
+	if teleport and (root.Position - pos).Magnitude > prompt.MaxActivationDistance then
+		home = player.Character:GetPivot()
+		root.AssemblyLinearVelocity = Vector3.zero
+		player.Character:PivotTo(CFrame.new(pos + Vector3.new(0, 3, 0)))
+		task.wait(0.15)
+	end
+
+	fire(prompt, true)
+
+	if home then
+		task.wait(0.15)
+		if running and player.Character == char and getRoot() then char:PivotTo(home) end
+	end
+end
+
+local lastPickup = -10
+
+task.spawn(function()
+	while running do
+		task.wait(0.05)
+		if toiletOn then
+			local prompt, name = findToilet()
+			if prompt then
+				prompts[prompt].tried = os.clock()
+				toiletStatus.Text = "Picking up: " .. name
+				lastPickup = os.clock()
+				local ok, err = pcall(pickUp, prompt)
+				if not ok then warn("[Hub] " .. tostring(err)) end
+			elseif not anySelected(toiletPicked) then
+				toiletStatus.Text = "Select a toilet"
+			elseif os.clock() - lastPickup > 1.5 then
+				toiletStatus.Text = teleport and "No selected toilet on the map"
+					or "Move closer to a selected toilet"
+			end
+			if running and not toiletOn then toiletStatus.Text = "Stopped" end
+		end
+	end
+end)
+
+---------------------------------------------------------------- Egg loop
+local lastTried = {} -- rotates between selected eggs
+
+local function findEgg()
+	local root = getRoot()
+	if not root then return nil end
+
+	local best, bestKey, bestTime, bestDist
+	for prompt, info in pairs(prompts) do
+		if prompt.Enabled and not isBlocked(prompt, EGG_BLOCKED) then
+			local pos = positionOf(prompt)
+			local dist = pos and (root.Position - pos).Magnitude
+			if dist and dist <= prompt.MaxActivationDistance then
+				local name = identify(prompt, EGGS, false)
+				local key = name and string.lower(name)
+				if key and eggPicked[key] then
+					local t = lastTried[key] or 0
+					if not best or t < bestTime or (t == bestTime and dist < bestDist) then
+						best, bestKey, bestTime, bestDist = prompt, key, t, dist
+					end
+				end
+			end
+		end
+	end
+	return best, bestKey
+end
+
+local attempts, lastBuy = 0, -10
+
+task.spawn(function()
+	while running do
+		task.wait(0.15)
+		if eggOn then
+			local prompt, key = findEgg()
+			if prompt then
+				lastTried[key] = os.clock()
+				lastBuy = os.clock()
+				if fire(prompt, false) then
+					attempts = attempts + 1
+					eggStatus.Text = string.format("Tried: %s (#%d)", key, attempts)
+				else
+					eggStatus.Text = "Error: see console (F9)"
+				end
+				task.wait(cooldown)
+			elseif not anySelected(eggPicked) then
+				eggStatus.Text = "Select an egg"
+			elseif os.clock() - lastBuy > 1.5 then
+				eggStatus.Text = "Move closer to a selected egg"
+			end
+			if running and not eggOn then eggStatus.Text = "Stopped" end
+		end
+	end
+end)
