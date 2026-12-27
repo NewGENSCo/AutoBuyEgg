@@ -39,6 +39,8 @@ local running, teleport = true, false
 local toiletOn, eggOn = false, false
 local toiletPicked, eggPicked = {}, {}
 local cooldown = 0.5
+local toiletLimit, eggLimit = 0, 0 -- 0 means no limit
+local toiletCount, eggCount = 0, 0
 local connections = {}
 
 local function connect(signal, fn)
@@ -47,6 +49,16 @@ end
 
 ---------------------------------------------------------------- Settings
 local SAVE_FILE = "ToiletEggHub.json"
+
+-- Any whole number; empty, 0 or text means no limit
+local function parseLimit(value)
+	local typed = string.lower((string.gsub(tostring(value or ""), "[%s,]", "")))
+	local digits, suffix = string.match(typed, "^(.-)([km]?)$")
+	local n = tonumber(digits)
+	if n then n = n * (suffix == "k" and 1000 or suffix == "m" and 1000000 or 1) end
+	if not n or n ~= n or n < 1 or n == math.huge then return 0 end
+	return math.floor(n)
+end
 
 local function clampCooldown(value)
 	local n = tonumber(value)
@@ -61,6 +73,8 @@ pcall(function()
 		for _, name in ipairs(data.toilets or {}) do toiletPicked[name] = true end
 		for _, key in ipairs(data.eggs or {}) do eggPicked[key] = true end
 		cooldown = clampCooldown(data.cooldown)
+		toiletLimit = parseLimit(data.toiletLimit)
+		eggLimit = parseLimit(data.eggLimit)
 	elseif isfile("AutoBuyEgg_v4.json") then -- keep your old egg settings
 		local data = HttpService:JSONDecode(readfile("AutoBuyEgg_v4.json"))
 		for _, key in ipairs(data.selected or {}) do eggPicked[key] = true end
@@ -80,6 +94,7 @@ local function save()
 	pcall(function()
 		writefile(SAVE_FILE, HttpService:JSONEncode({
 			toilets = toilets, eggs = eggs, cooldown = cooldown,
+			toiletLimit = toiletLimit, eggLimit = eggLimit,
 		}))
 	end)
 end
@@ -116,39 +131,74 @@ local function isBlocked(prompt, words)
 	return false
 end
 
--- Ignores spaces and symbols; the longest matching name wins
+-- A more specific version of a name always beats the plain one
+local VARIANTS = { ["Boss Toilet"] = "Boss Toilet 4.0" }
+-- Ignores spaces and symbols
 local function clean(text)
-	return (string.gsub(string.lower(text), "[^%w]", ""))
+	return (string.gsub(text, "[^%w]", ""))
 end
 
+-- True for "Boss Toilet 4.0", "BossToilet4" or "Boss Toilet V4",
+-- but not for a price or stat such as "Boss Toilet $400" or "4K"
+local function isBossFour(text)
+	if string.find(text, "boss[%s_%-%(%[]*toilet[%s_%-%(%[]*v?4%.0") then return true end
+	local rest = string.match(text, "boss[ _%-%(%[]*toilet[ _%-%(%[]*v?4(.*)")
+	if not rest then return false end
+	rest = string.gsub(rest, "^0", "")
+	return not (string.find(rest, "^[%d%$,/]") or string.find(rest, "^%.%d")
+		or string.find(rest, "^[kmbsx]%f[%A]"))
+end
+
+-- The longest matching name wins
 local function bestMatch(text, list)
-	text = clean(text)
+	text = string.gsub(string.lower(text), "<br%s*/?>", "\n")
+	text = string.gsub(text, "<[^>]*>", "") -- rich text
+	local squashed = clean(text)
 	local best, bestLength = nil, 0
 	for _, name in ipairs(list) do
-		local key = clean(name)
-		if #key > bestLength and string.find(text, key, 1, true) then
+		local key = clean(string.lower(name))
+		if name ~= "Boss Toilet 4.0" and #key > bestLength
+			and string.find(squashed, key, 1, true) then
 			best, bestLength = name, #key
 		end
 	end
+	if best == "Boss Toilet" and isBossFour(text) then return "Boss Toilet 4.0" end
 	return best
 end
 
--- Look at the prompt text, then model names, then (optionally) name tags
-local function identify(prompt, list, readTags)
+local function merge(current, new)
+	if not current or (new and VARIANTS[current] == new) then return new end
+	return current
+end
+
+-- Name tags of one model. Two different toilets means it's a group, so ignore it
+local function readTags(model, list)
+	local tag
+	for _, obj in ipairs(model:GetDescendants()) do
+		if obj:IsA("TextLabel") then
+			local name = bestMatch(obj.Text, list)
+			if name then
+				if tag and tag ~= name and VARIANTS[tag] ~= name and VARIANTS[name] ~= tag then
+					return nil
+				end
+				tag = merge(tag, name)
+			end
+		end
+	end
+	return tag
+end
+
+-- Checks the prompt text, model names AND name tags before deciding
+local function identify(prompt, list, useTags)
 	local found = bestMatch(prompt.ObjectText, list) or bestMatch(prompt.ActionText, list)
 	local node, model = prompt.Parent, nil
-	while not found and node and node ~= workspace do
-		found = bestMatch(node.Name, list)
+	while node and node ~= workspace do
+		found = merge(found, bestMatch(node.Name, list))
 		if not model and node:IsA("Model") then model = node end
 		node = node.Parent
 	end
-	if not found and readTags and model then
-		for _, obj in ipairs(model:GetDescendants()) do
-			if obj:IsA("TextLabel") then
-				found = bestMatch(obj.Text, list)
-				if found then break end
-			end
-		end
+	if useTags and model then
+		found = merge(found, readTags(model, list))
 	end
 	return found
 end
@@ -232,15 +282,15 @@ gui.ResetOnSpawn = false
 pcall(function() gui.Parent = CoreGui end)
 if not gui.Parent then gui.Parent = player:WaitForChild("PlayerGui") end
 
-local WIDTH, HEIGHT = 290, 432
+local WIDTH, HEIGHT = 290, 470
 local frame = round(make("Frame", {
 	Size = UDim2.fromOffset(WIDTH, HEIGHT), Position = UDim2.new(0, 20, 0.1, 0),
 	BackgroundColor3 = BG, BorderSizePixel = 0, ClipsDescendants = true,
 }, gui), 14)
 
 local camera = workspace.CurrentCamera
-if camera and camera.ViewportSize.Y < 520 then
-	make("UIScale", { Scale = math.max(camera.ViewportSize.Y / 520, 0.65) }, frame)
+if camera and camera.ViewportSize.Y < 560 then
+	make("UIScale", { Scale = math.max(camera.ViewportSize.Y / 560, 0.6) }, frame)
 end
 
 local title = label(frame, "   Toilet & Egg Hub", 0, 0, WIDTH, 36, 15)
@@ -262,20 +312,34 @@ end
 for i, name in ipairs({ "Toilets", "Eggs", "Tools" }) do
 	tabs[name] = button(frame, name, 12 + (i - 1) * 90, 40, 86, 28, CARD)
 	pages[name] = make("Frame", {
-		Position = UDim2.fromOffset(12, 76), Size = UDim2.fromOffset(266, 332),
+		Position = UDim2.fromOffset(12, 76), Size = UDim2.fromOffset(266, 370),
 		BackgroundTransparency = 1,
 	}, frame)
 	tabs[name].MouseButton1Click:Connect(function() showTab(name) end)
 end
 showTab("Toilets")
 
-local hint = label(frame, "RightShift hides the window", 0, 412, WIDTH, 14, 10)
+local hint = label(frame, "RightShift hides the window", 0, 450, WIDTH, 14, 10)
 
 local function setRunning(btn, tabName, on, status)
 	btn.Text = on and "RUNNING  (tap to stop)" or "START"
 	btn.BackgroundColor3 = on and GREEN or ACCENT
 	tabs[tabName].Text = on and (tabName .. " (ON)") or tabName
 	status.Text = on and "Searching..." or "Stopped"
+end
+
+local function limitBox(page, y, value)
+	label(page, "Stop after (presses)", 0, y, 130, 30).TextXAlignment = Enum.TextXAlignment.Left
+	return round(make("TextBox", {
+		Text = value > 0 and tostring(value) or "", PlaceholderText = "No limit",
+		Position = UDim2.fromOffset(136, y), Size = UDim2.fromOffset(130, 30),
+		BackgroundColor3 = CARD, BorderSizePixel = 0, TextColor3 = TEXT,
+		Font = Enum.Font.GothamBold, TextSize = 12, ClearTextOnFocus = false,
+	}, page))
+end
+
+local function progress(count, limit)
+	return limit > 0 and (count .. " of " .. limit) or ("#" .. count)
 end
 
 ---------------------------------------------------------------- Toilets tab
@@ -321,8 +385,20 @@ tpToggle.MouseButton1Click:Connect(function()
 	tpToggle.BackgroundColor3 = teleport and GREEN or CARD
 end)
 
+local toiletBox = limitBox(toiletPage, 338, toiletLimit)
+local function readToiletLimit()
+	toiletLimit = parseLimit(toiletBox.Text)
+	toiletBox.Text = toiletLimit > 0 and tostring(toiletLimit) or ""
+	save()
+end
+toiletBox.FocusLost:Connect(readToiletLimit)
+
 toiletStart.MouseButton1Click:Connect(function()
 	toiletOn = not toiletOn
+	if toiletOn then
+		toiletCount = 0 -- every START counts from zero
+		readToiletLimit()
+	end
 	setRunning(toiletStart, "Toilets", toiletOn, toiletStatus)
 end)
 
@@ -390,8 +466,20 @@ moreBtn.MouseButton1Click:Connect(function()
 	save()
 end)
 
+local eggBox = limitBox(eggPage, 298, eggLimit)
+local function readEggLimit()
+	eggLimit = parseLimit(eggBox.Text)
+	eggBox.Text = eggLimit > 0 and tostring(eggLimit) or ""
+	save()
+end
+eggBox.FocusLost:Connect(readEggLimit)
+
 eggStart.MouseButton1Click:Connect(function()
 	eggOn = not eggOn
+	if eggOn then
+		eggCount = 0
+		readEggLimit()
+	end
 	setRunning(eggStart, "Eggs", eggOn, eggStatus)
 end)
 
@@ -442,8 +530,15 @@ scanBtn.MouseButton1Click:Connect(function()
 	for prompt in pairs(prompts) do
 		local pos = positionOf(prompt)
 		if pos and (root.Position - pos).Magnitude <= 30 then
-			table.insert(lines, string.format("Action=%q Object=%q Path=%s",
-				prompt.ActionText, prompt.ObjectText, prompt:GetFullName()))
+			local tags = {}
+			local model = prompt:FindFirstAncestorWhichIsA("Model")
+			for _, obj in ipairs(model and model:GetDescendants() or {}) do
+				if obj:IsA("TextLabel") and #tags < 8 then table.insert(tags, obj.Text) end
+			end
+			table.insert(lines, string.format("Action=%q Object=%q Path=%s Tags=%q Detected=%s",
+				prompt.ActionText, prompt.ObjectText, prompt:GetFullName(),
+				table.concat(tags, " | "),
+				tostring(identify(prompt, TOILETS, true) or identify(prompt, EGGS, false))))
 		end
 	end
 	local report = #lines > 0 and table.concat(lines, "\n") or "No prompts within 30 studs"
@@ -536,7 +631,7 @@ end
 local function pickUp(prompt)
 	local root = getRoot()
 	local pos = positionOf(prompt)
-	if not root or not pos then return end
+	if not root or not pos then return false end
 
 	local char, home = player.Character, nil
 	if teleport and (root.Position - pos).Magnitude > prompt.MaxActivationDistance then
@@ -546,12 +641,18 @@ local function pickUp(prompt)
 		task.wait(0.15)
 	end
 
-	fire(prompt, true)
+	-- Name tags can load late (or after teleporting), so look once more
+	local pressed = false
+	local name = identify(prompt, TOILETS, true)
+	if toiletOn and prompt.Parent and prompt.Enabled and name and toiletPicked[name] then
+		pressed = fire(prompt, true)
+	end
 
 	if home then
 		task.wait(0.15)
 		if running and player.Character == char and getRoot() then char:PivotTo(home) end
 	end
+	return pressed
 end
 
 local lastPickup = -10
@@ -559,14 +660,22 @@ local lastPickup = -10
 task.spawn(function()
 	while running do
 		task.wait(0.05)
-		if toiletOn then
+		if toiletOn and toiletLimit > 0 and toiletCount >= toiletLimit then
+			toiletOn = false
+			setRunning(toiletStart, "Toilets", false, toiletStatus)
+			toiletStatus.Text = "Done: " .. progress(toiletCount, toiletLimit)
+		elseif toiletOn then
 			local prompt, name = findToilet()
 			if prompt then
 				prompts[prompt].tried = os.clock()
-				toiletStatus.Text = "Picking up: " .. name
 				lastPickup = os.clock()
-				local ok, err = pcall(pickUp, prompt)
-				if not ok then warn("[Hub] " .. tostring(err)) end
+				local ok, result = pcall(pickUp, prompt)
+				if not ok then
+					warn("[Hub] " .. tostring(result))
+				elseif result then
+					toiletCount += 1
+					toiletStatus.Text = "Picking up: " .. name .. " (" .. progress(toiletCount, toiletLimit) .. ")"
+				end
 			elseif not anySelected(toiletPicked) then
 				toiletStatus.Text = "Select a toilet"
 			elseif os.clock() - lastPickup > 1.5 then
@@ -605,23 +714,27 @@ local function findEgg()
 	return best, bestKey
 end
 
-local attempts, lastBuy = 0, -10
+local lastBuy = -10
 
 task.spawn(function()
 	while running do
 		task.wait(0.15)
-		if eggOn then
+		if eggOn and eggLimit > 0 and eggCount >= eggLimit then
+			eggOn = false
+			setRunning(eggStart, "Eggs", false, eggStatus)
+			eggStatus.Text = "Done: " .. progress(eggCount, eggLimit)
+		elseif eggOn then
 			local prompt, key = findEgg()
 			if prompt then
 				lastTried[key] = os.clock()
 				lastBuy = os.clock()
 				if fire(prompt, false) then
-					attempts = attempts + 1
-					eggStatus.Text = string.format("Tried: %s (#%d)", key, attempts)
+					eggCount += 1
+					eggStatus.Text = "Tried: " .. key .. " (" .. progress(eggCount, eggLimit) .. ")"
 				else
 					eggStatus.Text = "Error: see console (F9)"
 				end
-				task.wait(cooldown)
+				if eggLimit == 0 or eggCount < eggLimit then task.wait(cooldown) end
 			elseif not anySelected(eggPicked) then
 				eggStatus.Text = "Select an egg"
 			elseif os.clock() - lastBuy > 1.5 then
